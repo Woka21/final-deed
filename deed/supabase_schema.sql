@@ -1,0 +1,7 @@
+-- ============================================================
+-- DEED AI - Complete Supabase Database Schema (v2.0 - Fixed)
+-- DEPRECATED: This file is kept for reference only.
+-- Use deed/supabase/schema.sql instead.
+-- ============================================================
+-- See deed/supabase/schema.sql for the current, fixed schema.
+-- ============================================================
