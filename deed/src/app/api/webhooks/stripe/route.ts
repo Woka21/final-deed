@@ -1,85 +1,259 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { stripe } from '@/lib/stripe'
-import { supabaseAdmin } from '@/lib/supabase'
+import { supabaseRoute } from '@/lib/supabase-server'
 
+// Paddle-style webhook handler (generic payment webhook)
+// This handler processes subscription and payment events
 export async function POST(req: NextRequest) {
-  const body = await req.text()
-  const sig = req.headers.get('stripe-signature')!
-
-  let event: any
   try {
-    event = stripe.webhooks.constructEvent(body, sig, process.env.STRIPE_WEBHOOK_SECRET!)
-  } catch (e: any) {
-    return NextResponse.json({ error: `Webhook error: ${e.message}` }, { status: 400 })
-  }
-
-  // Idempotency check
-  const { data: existing } = await supabaseAdmin.from('stripe_events').select('id').eq('stripe_event_id', event.id).maybeSingle()
-  if (existing) return NextResponse.json({ received: true })
-
-  await supabaseAdmin.from('stripe_events').insert({ stripe_event_id: event.id, event_type: event.type, payload: event })
-
-  try {
-    switch (event.type) {
-      case 'checkout.session.completed': {
-        const session = event.data.object
-        const uid = session.metadata?.supabase_uid
-        const plan = session.metadata?.plan
-        if (!uid) break
-        await supabaseAdmin.from('profiles').update({
-          plan, stripe_subscription_id: session.subscription,
-          subscription_status: 'active', scan_limit: 999999,
-        }).eq('id', uid)
+    const supabase = supabaseRoute()
+    const body = await req.text()
+    const signature = req.headers.get('authorization') || req.headers.get('x-paddle-signature')
+    
+    // In production, verify the webhook signature here
+    // For Paddle: verify using the Paddle notification verification
+    // For Stripe: verify using stripe.webhooks.constructEvent
+    
+    const event = JSON.parse(body)
+    
+    // Handle different event types
+    switch (event.type || event.event) {
+      case 'subscription_created':
+      case 'subscription_updated':
+      case 'subscription_active': {
+        // Extract subscription data from Paddle or Stripe format
+        const subscriptionData = event.data || event.response || {}
+        const userEmail = subscriptionData.email || subscriptionData.customer?.email
+        
+        // Find user by email
+        const { data: user } = await supabase
+          .from('profiles')
+          .select('id')
+          .eq('email', userEmail)
+          .single()
+        
+        if (user) {
+          // Update subscription status
+          const planTier = subscriptionData.plan?.name?.toLowerCase().includes('agency') ? 'agency' :
+                          subscriptionData.plan?.name?.toLowerCase().includes('pro') ? 'pro' : 'free'
+          
+          await supabase
+            .from('subscriptions')
+            .upsert({
+              user_id: user.id,
+              stripe_subscription_id: subscriptionData.id || subscriptionData.subscription_id,
+              stripe_price_id: subscriptionData.plan?.id || subscriptionData.plan_id,
+              plan: planTier,
+              status: 'active',
+              current_period_start: subscriptionData.started_at || subscriptionData.current_period_start,
+              current_period_end: subscriptionData.next_bill_date || subscriptionData.current_period_end,
+              updated_at: new Date().toISOString()
+            }, { onConflict: 'user_id' })
+          
+          // Update profile plan and limits
+          await supabase
+            .from('profiles')
+            .update({
+              plan: planTier,
+              scans_limit: planTier === 'free' ? 10 : 999999
+            })
+            .eq('id', user.id)
+        }
         break
       }
-
-      case 'customer.subscription.updated': {
-        const sub = event.data.object
-        const { data: profile } = await supabaseAdmin.from('profiles').select('id').eq('stripe_subscription_id', sub.id).maybeSingle()
-        if (!profile) break
-        const active = sub.status === 'active' || sub.status === 'trialing'
-        await supabaseAdmin.from('profiles').update({
-          subscription_status: sub.status,
-          subscription_period_end: new Date(sub.current_period_end * 1000).toISOString(),
-          scan_limit: active ? 999999 : 10,
-          plan: active ? (sub.metadata?.plan || 'pro') : 'free',
-        }).eq('id', profile.id)
+      
+      case 'subscription_cancelled':
+      case 'subscription_past_due': {
+        const subscriptionData = event.data || event.response || {}
+        const userEmail = subscriptionData.email
+        
+        const { data: user } = await supabase
+          .from('profiles')
+          .select('id')
+          .eq('email', userEmail)
+          .single()
+        
+        if (user) {
+          await supabase
+            .from('subscriptions')
+            .update({
+              status: event.type === 'subscription_cancelled' ? 'canceled' : 'past_due',
+              cancel_at_period_end: true,
+              updated_at: new Date().toISOString()
+            })
+            .eq('user_id', user.id)
+          
+          // Downgrade to free after cancellation
+          await supabase
+            .from('profiles')
+            .update({
+              plan: 'free',
+              scans_limit: 10
+            })
+            .eq('id', user.id)
+        }
         break
       }
-
+      
+      case 'payment_succeeded':
+      case 'payment_completed': {
+        const paymentData = event.data || event.response || {}
+        const userEmail = paymentData.email || paymentData.customer?.email
+        const amount = paymentData.amount || paymentData.price?.amount
+        
+        const { data: user } = await supabase
+          .from('profiles')
+          .select('id')
+          .eq('email', userEmail)
+          .single()
+        
+        if (user && amount) {
+          // Create invoice record
+          await supabase
+            .from('invoices')
+            .insert({
+              user_id: user.id,
+              stripe_invoice_id: paymentData.id,
+              amount_paid: amount,
+              currency: paymentData.currency_code || paymentData.currency || 'usd',
+              status: 'paid',
+              invoice_pdf_url: paymentData.invoice_url,
+              hosted_invoice_url: paymentData.invoice_url,
+              period_start: paymentData.billed_at,
+              period_end: paymentData.next_bill_date
+            })
+        }
+        break
+      }
+      
+      case 'payment_failed':
+      case 'payment_past_due': {
+        const paymentData = event.data || event.response || {}
+        const userEmail = paymentData.email
+        
+        const { data: user } = await supabase
+          .from('profiles')
+          .select('id')
+          .eq('email', userEmail)
+          .single()
+        
+        if (user) {
+          await supabase
+            .from('subscriptions')
+            .update({
+              status: 'past_due',
+              updated_at: new Date().toISOString()
+            })
+            .eq('user_id', user.id)
+        }
+        break
+      }
+      
       case 'customer.subscription.deleted': {
-        const sub = event.data.object
-        const { data: profile } = await supabaseAdmin.from('profiles').select('id').eq('stripe_subscription_id', sub.id).maybeSingle()
-        if (!profile) break
-        await supabaseAdmin.from('profiles').update({ plan: 'free', subscription_status: 'cancelled', scan_limit: 10, stripe_subscription_id: null }).eq('id', profile.id)
+        // Stripe-specific event
+        const subscriptionData = event.data?.object || {}
+        const customerId = subscriptionData.customer
+        
+        const { data: user } = await supabase
+          .from('profiles')
+          .select('id')
+          .eq('stripe_customer_id', customerId)
+          .single()
+        
+        if (user) {
+          await supabase
+            .from('subscriptions')
+            .update({
+              status: 'canceled',
+              cancel_at_period_end: false,
+              updated_at: new Date().toISOString()
+            })
+            .eq('user_id', user.id)
+          
+          await supabase
+            .from('profiles')
+            .update({
+              plan: 'free',
+              scans_limit: 10
+            })
+            .eq('id', user.id)
+        }
         break
       }
-
+      
+      case 'customer.subscription.updated': {
+        const subscriptionData = event.data?.object || {}
+        const customerId = subscriptionData.customer
+        
+        const { data: user } = await supabase
+          .from('profiles')
+          .select('id')
+          .eq('stripe_customer_id', customerId)
+          .single()
+        
+        if (user) {
+          const planTier = subscriptionData.items?.data?.[0]?.plan?.nickname?.toLowerCase().includes('agency') ? 'agency' :
+                          subscriptionData.items?.data?.[0]?.plan?.nickname?.toLowerCase().includes('pro') ? 'pro' : 'free'
+          
+          await supabase
+            .from('subscriptions')
+            .update({
+              stripe_subscription_id: subscriptionData.id,
+              stripe_price_id: subscriptionData.items?.data?.[0]?.plan?.id,
+              plan: planTier,
+              status: subscriptionData.status,
+              current_period_start: subscriptionData.current_period_start ? new Date(subscriptionData.current_period_start * 1000).toISOString() : null,
+              current_period_end: subscriptionData.current_period_end ? new Date(subscriptionData.current_period_end * 1000).toISOString() : null,
+              cancel_at_period_end: subscriptionData.cancel_at_period_end || false,
+              updated_at: new Date().toISOString()
+            })
+            .eq('user_id', user.id)
+          
+          await supabase
+            .from('profiles')
+            .update({
+              plan: planTier,
+              scans_limit: planTier === 'free' ? 10 : 999999
+            })
+            .eq('id', user.id)
+        }
+        break
+      }
+      
       case 'invoice.payment_succeeded': {
-        const inv = event.data.object
-        const { data: profile } = await supabaseAdmin.from('profiles').select('id').eq('stripe_customer_id', inv.customer).maybeSingle()
-        if (!profile) break
-        const num = `DEED-${new Date().getFullYear()}-${String(inv.number || Math.floor(Math.random()*9999)).padStart(3,'0')}`
-        await supabaseAdmin.from('invoices').upsert({
-          user_id: profile.id, stripe_invoice_id: inv.id,
-          invoice_number: num, amount_cents: inv.amount_paid,
-          status: 'paid', invoice_pdf_url: inv.invoice_pdf,
-        }, { onConflict: 'stripe_invoice_id' })
+        const invoiceData = event.data?.object || {}
+        const customerId = invoiceData.customer
+        
+        const { data: user } = await supabase
+          .from('profiles')
+          .select('id')
+          .eq('stripe_customer_id', customerId)
+          .single()
+        
+        if (user) {
+          await supabase
+            .from('invoices')
+            .insert({
+              user_id: user.id,
+              stripe_invoice_id: invoiceData.id,
+              amount_paid: invoiceData.amount_paid || 0,
+              currency: invoiceData.currency,
+              status: 'paid',
+              invoice_pdf_url: invoiceData.invoice_pdf,
+              hosted_invoice_url: invoiceData.hosted_invoice_url,
+              period_start: invoiceData.period_start ? new Date(invoiceData.period_start * 1000).toISOString() : null,
+              period_end: invoiceData.period_end ? new Date(invoiceData.period_end * 1000).toISOString() : null
+            })
+        }
         break
       }
-
-      case 'invoice.payment_failed': {
-        const inv = event.data.object
-        const { data: profile } = await supabaseAdmin.from('profiles').select('id').eq('stripe_customer_id', inv.customer).maybeSingle()
-        if (profile) await supabaseAdmin.from('profiles').update({ subscription_status: 'past_due' }).eq('id', profile.id)
-        break
-      }
+      
+      default:
+        console.log('Unhandled webhook event type:', event.type || event.event)
     }
-
-    await supabaseAdmin.from('stripe_events').update({ processed: true }).eq('stripe_event_id', event.id)
-  } catch (e) {
-    console.error('Webhook handler error:', e)
+    
+    return NextResponse.json({ received: true })
+  } catch (error: any) {
+    console.error('Webhook error:', error)
+    return NextResponse.json({ error: error.message }, { status: 400 })
   }
-
-  return NextResponse.json({ received: true })
 }

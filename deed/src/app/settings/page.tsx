@@ -24,7 +24,7 @@ export default function Settings() {
       <PageHeader title="Settings"/>
       <div style={{padding:'28px 32px',flex:1}}>
         <div style={{display:'inline-flex',background:'#fff',borderRadius:10,padding:4,border:'1px solid var(--border)',marginBottom:24}}>
-          {['profile','notifications','integrations','security'].map(t=>(
+          {['profile','notifications'].map(t=>(
             <button key={t} onClick={()=>setTab(t)} style={{padding:'8px 18px',borderRadius:7,fontSize:13,fontWeight:500,background:tab===t?'var(--indigo)':'transparent',color:tab===t?'#fff':'var(--muted)',border:'none',cursor:'pointer',transition:'all .15s',fontFamily:'var(--font-sans)'}}>
               {t.charAt(0).toUpperCase()+t.slice(1)}
             </button>
@@ -65,7 +65,7 @@ export default function Settings() {
           <Card padding={24}>
             <h3 style={{fontSize:15,fontWeight:600,marginBottom:18,paddingBottom:12,borderBottom:'1px solid var(--border)'}}>Notification Preferences</h3>
             <div style={{display:'flex',flexDirection:'column',gap:14,marginBottom:16}}>
-              {[{l:'Email on Critical Violations',v:true},{l:'Daily Compliance Summary',v:true},{l:'Weekly Portfolio Report',v:false},{l:'Slack DM for new audit results',v:true},{l:'SMS alerts for critical issues',v:false}].map(n=>(
+              {[{l:'Email on Critical Violations',v:true},{l:'Daily Compliance Summary',v:true},{l:'Weekly Portfolio Report',v:false}].map(n=>(
                 <label key={n.l} style={{display:'flex',alignItems:'center',gap:8,fontSize:13,cursor:'pointer'}}>
                   <input type="checkbox" defaultChecked={n.v} style={{cursor:'pointer'}}/>
                   {n.l}
@@ -74,39 +74,6 @@ export default function Settings() {
             </div>
             <Btn onClick={()=>showToast('Notifications saved!')}>Save</Btn>
           </Card>
-        )}
-
-        {tab === 'integrations' && (
-          <Card padding={24}>
-            <h3 style={{fontSize:15,fontWeight:600,marginBottom:18,paddingBottom:12,borderBottom:'1px solid var(--border)'}}>Integrations</h3>
-            <div style={{display:'flex',flexDirection:'column',gap:14}}>
-              {[{name:'Slack',desc:'Get violation alerts in your workspace',status:true},{name:'MLS / Zillow',desc:'Auto-import listings for compliance check',status:false},{name:'Google Analytics',desc:'Track compliance impact on engagement',status:false}].map(i=>(
-                <div key={i.name} style={{display:'flex',alignItems:'center',justifyContent:'space-between',padding:14,border:'1px solid var(--border)',borderRadius:8}}>
-                  <div><div style={{fontWeight:600,fontSize:14}}>{i.name}</div><div style={{fontSize:12,color:'var(--muted)'}}>{i.desc}</div></div>
-                  <Btn size="sm" variant={i.status?'success':'outline'} onClick={()=>showToast(i.name+' '+(i.status?'connected':'connecting')+'!')}>
-                    {i.status?'Connected':'Connect'}
-                  </Btn>
-                </div>
-              ))}
-            </div>
-          </Card>
-        )}
-
-        {tab === 'security' && (
-          <>
-            <Card padding={24} style={{marginBottom:20}}>
-              <h3 style={{fontSize:15,fontWeight:600,marginBottom:18,paddingBottom:12,borderBottom:'1px solid var(--border)'}}>Security Settings</h3>
-              <Input label="Current Password" type="password" placeholder="••••••••••••"/>
-              <Input label="New Password" type="password" placeholder="••••••••••••"/>
-              <Input label="Confirm New Password" type="password" placeholder="••••••••••••"/>
-              <Btn onClick={()=>showToast('Password updated!')}>Update Password</Btn>
-            </Card>
-            <Card padding={24}>
-              <h3 style={{fontSize:15,fontWeight:600,marginBottom:18,paddingBottom:12,borderBottom:'1px solid var(--border)'}}>Two-Factor Authentication</h3>
-              <p style={{fontSize:14,color:'var(--muted)',marginBottom:16}}>Add an extra layer of security to your account using an authenticator app.</p>
-              <Btn variant="outline" onClick={()=>showToast('2FA setup email sent!')}>Enable 2FA</Btn>
-            </Card>
-          </>
         )}
       </div>
       <Toast/>
